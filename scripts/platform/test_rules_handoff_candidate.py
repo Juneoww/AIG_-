@@ -23,8 +23,14 @@ EXPECTED_SHA=''' + "'" + BUILDER.EXPECTED_RESOURCE + "'" + '''
 for tool in docker sha256sum tar readlink flock cp mv mktemp date stat iptables ip6tables; do :; done
 MUTATING=0; COMMITTED=0; ALLOW_DELETIONS=0; MIGRATION_ROOT_ADDED=0; RULE_CFG_ADDED=0
 # 核对精确子挂载根内的真实身份权限；候选单独挂载，避免只读BASE下创建不存在的目标。
+accept_rules() {
+    local rollback=${1:-0} source=$2 fixture_ip
+    if [[ -n $FIXTURE ]]; then docker rm -f "$FIXTURE" >/dev/null; FIXTURE=''; fi
+}
+# END ACCEPT_RULES TEST FIXTURE
     trap - ERR INT TERM EXIT
     set +e
+    [[ -z $FIXTURE ]] || docker rm -f "$FIXTURE" >/dev/null 2>&1
                 business_files verify || ok=0
             maintenance_end || ok=0
             printf '已恢复原规则、原挂载及Web，并完成恢复验收。\\n' >&2
@@ -51,6 +57,42 @@ def resource(path, content):
 
 
 class CandidateTest(unittest.TestCase):
+    def test_rollback_acceptance_does_not_remove_prior_fixture(self):
+        transformed = BUILDER.transform(template(), 'a' * 64)
+        function = 'accept_rules() {' + transformed.split('accept_rules() {', 1)[1].split('# END ACCEPT_RULES TEST FIXTURE', 1)[0]
+        harness = function + '''
+set -u
+FIXTURE=aig-rules-check-test
+docker() { return 99; }
+accept_rules 1 /rules || exit 5
+[[ $FIXTURE == aig-rules-check-test ]]
+'''
+        result = subprocess.run(['bash', '-c', harness], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cleanup_is_exactly_once_and_failure_retains_identity(self):
+        transformed = BUILDER.transform(template(), 'a' * 64)
+        begin, end = '# BEGIN AIG FIXTURE CLEANUP\n', '# END AIG FIXTURE CLEANUP\n'
+        self.assertIn(begin, transformed)
+        functions = transformed.split(begin, 1)[1].split(end, 1)[0]
+        harness = functions + '''
+set -u
+FIXTURE=aig-rules-check-test
+LOG=$1
+docker() { printf '%s\\n' "$*" >>"$LOG"; return 1; }
+cleanup_fixture && exit 5
+[[ $FIXTURE == aig-rules-check-test ]] || exit 6
+docker() { printf '%s\\n' "$*" >>"$LOG"; return 0; }
+cleanup_fixture || exit 7
+[[ -z $FIXTURE ]] || exit 8
+cleanup_fixture || exit 9
+'''
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / 'docker.log'
+            result = subprocess.run(['bash', '-c', harness, 'test', str(log)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(log.read_text().splitlines(), ['rm -f aig-rules-check-test'] * 2)
+
     def test_record_is_committed_before_maintenance_is_opened(self):
         result = BUILDER.transform(template(), 'a' * 64)
         self.assertLess(result.index('mv -- "$BACKUP/DEPLOYED.pending"'),

@@ -109,6 +109,19 @@ release_maintenance() {
 }
 # END AIG GUARDED MAINTENANCE RELEASE
 
+# BEGIN AIG FIXTURE CLEANUP
+# 仅确认移除本次 fixture 后清除身份；失败时必须阻止自动开放入口。
+cleanup_fixture() {
+    [[ -n ${FIXTURE:-} ]] || return 0
+    if docker rm -f "$FIXTURE" >/dev/null 2>&1; then
+        FIXTURE=''
+        return 0
+    fi
+    printf '无法确认移除验收容器，保留维护现场：%s\\n' "$FIXTURE" >&2
+    return 1
+}
+# END AIG FIXTURE CLEANUP
+
 ''' + anchor)
     anchor = '    trap - ERR INT TERM EXIT\n    set +e\n'
     text = once(text, anchor, anchor + '''    # 一旦尝试提交交接，即使日志已提交/清除也不能再次重建或自动开放入口。
@@ -131,6 +144,10 @@ release_maintenance() {
 ''')
     text = once(text, '                business_files verify || ok=0\n',
                 '                business_files verify || ok=0\n                if (( ok == 1 )) && [[ -e $HANDOFF_JOURNAL ]]; then handoff commit || ok=0; fi\n')
+    text = once(text, '    [[ -z $FIXTURE ]] || docker rm -f "$FIXTURE" >/dev/null 2>&1',
+                '    cleanup_fixture || ok=0')
+    text = once(text, '    if [[ -n $FIXTURE ]]; then docker rm -f "$FIXTURE" >/dev/null; FIXTURE=\'\'; fi',
+                '    if [[ $rollback != 1 ]]; then cleanup_fixture || return 1; fi')
     text = once(text, '            maintenance_end || ok=0\n', '            release_maintenance || ok=0\n')
     text = once(text, "            printf '已恢复原规则、原挂载及Web，并完成恢复验收。\\n' >&2",
                 "            if (( ok == 1 )); then printf '已恢复原规则、原挂载及Web，并完成恢复验收。\\n' >&2; else printf '恢复验收已完成，但维护入口解除失败；请检查Web和现场。\\n' >&2; fi")

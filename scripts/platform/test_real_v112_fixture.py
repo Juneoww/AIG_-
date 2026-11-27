@@ -20,6 +20,30 @@ SPEC.loader.exec_module(FIXTURE)
 
 
 class BaselineFixtureTests(unittest.TestCase):
+    def test_failure_diagnostics_collect_bounded_logs_and_maintenance_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base, evidence = root / 'aig', root / 'evidence'
+            work = base / '.aig-rule-contract.test'
+            (work / 'nested').mkdir(parents=True)
+            (work / 'candidate').mkdir()
+            evidence.mkdir()
+            (work / 'acceptance-0.log').write_bytes(b'x' * (2 * 1024 * 1024) + b' failure tail')
+            (work / 'nested/state.json').write_text('{"state":"failure"}')
+            (work / 'MAINTENANCE.txt').write_text('maintenance record')
+            (work / 'candidate/secret.json').write_text('excluded rules data')
+            (work / 'image.tar').write_bytes(b'excluded image')
+            (base / '.rules-platform-handoff.json').write_text('{"phase":"failed"}')
+            FIXTURE.collect_failure_diagnostics(base, evidence)
+            target = evidence / 'diagnostics/.aig-rule-contract.test'
+            self.assertTrue((target / 'acceptance-0.log').read_bytes().endswith(b' failure tail'))
+            self.assertLessEqual((target / 'acceptance-0.log').stat().st_size, 1024 * 1024)
+            self.assertTrue((target / 'nested/state.json').is_file())
+            self.assertTrue((target / 'MAINTENANCE.txt').is_file())
+            self.assertTrue((evidence / 'diagnostics/.rules-platform-handoff.json').is_file())
+            self.assertFalse((target / 'candidate').exists())
+            self.assertFalse((target / 'image.tar').exists())
+
     def test_missing_fault_marker_includes_actual_output_tail(self):
         output = 'X' * 15000 + '\n真实规则入口失败原因'
         with self.assertRaisesRegex(RuntimeError, '真实规则入口失败原因') as caught:

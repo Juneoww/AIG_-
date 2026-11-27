@@ -160,6 +160,46 @@ def require_fault_marker(output):
         raise RuntimeError('未到达交换后的故障注入点，规则入口输出尾部：\n' + output[-12000:])
 
 
+def collect_failure_diagnostics(base, evidence):
+    """只收集隔离现场内有限的诊断文件，跳过规则和资源包目录。"""
+    target = evidence / 'diagnostics'
+    target.mkdir(exist_ok=True)
+    remaining, count, visited = 8 * 1024 * 1024, 0, 0
+
+    def capture(source, relative):
+        nonlocal remaining, count
+        if count >= 64 or remaining <= 0 or source.is_symlink() or not source.is_file():
+            return
+        limit = min(1024 * 1024, remaining)
+        with source.open('rb') as stream:
+            stream.seek(max(0, source.stat().st_size - limit))
+            data = stream.read(limit)
+        out = target / relative
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(data)
+        remaining -= len(data)
+        count += 1
+
+    journal = base / '.rules-platform-handoff.json'
+    if journal.exists():
+        capture(journal, Path(journal.name))
+    for work in sorted(base.glob('.aig-rule-contract.*'))[:16]:
+        if work.is_symlink() or not work.is_dir():
+            continue
+        for directory, dirs, files in os.walk(work, followlinks=False):
+            visited += 1
+            if visited > 128:
+                return
+            directory = Path(directory)
+            depth = len(directory.relative_to(work).parts)
+            dirs[:] = sorted(d for d in dirs if d not in {'candidate', 'resource', 'data', 'payload', 'moved', '__pycache__'}
+                             and not (directory / d).is_symlink()) if depth < 3 else []
+            for name in sorted(files):
+                path = directory / name
+                if path.suffix in ('.log', '.json') or name == 'MAINTENANCE.txt':
+                    capture(path, Path(work.name) / path.relative_to(work))
+
+
 def main():
     if os.environ.get('AIG_ISOLATED_TEST_ONLY') != '1' or b'dockerd' not in Path('/proc/1/cmdline').read_bytes() or BASE.exists():
         raise RuntimeError('只允许在全新专用 dockerd 容器中运行')
@@ -230,4 +270,12 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except BaseException:
+        try:
+            if EVIDENCE.is_dir():
+                collect_failure_diagnostics(BASE, EVIDENCE)
+        except Exception as error:
+            print('采集失败诊断未完成: ' + str(error), file=sys.stderr, flush=True)
+        raise

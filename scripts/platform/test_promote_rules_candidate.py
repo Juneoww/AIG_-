@@ -20,6 +20,10 @@ class PromoteTest(unittest.TestCase):
                 evidence.mkdir()
                 (evidence / 'report.json').write_text('{"stage": true}')
                 (evidence / 'rules-injected-failure.log').write_text('x' * (2 * 1024 * 1024) + ' actual failure')
+                (evidence / 'diagnostics/work').mkdir(parents=True)
+                (evidence / 'diagnostics/work/acceptance-0.log').write_text('runtime cause')
+                (evidence / 'diagnostics/work/MAINTENANCE.txt').write_text('maintenance')
+                (evidence / 'diagnostics/work/images.tar').write_bytes(b'exclude')
                 (evidence / 'images.tar').write_bytes(b'large archive must not survive')
                 raise RuntimeError('验收失败')
             with patch.object(promote, 'run_fixture', side_effect=fixture):
@@ -31,6 +35,9 @@ class PromoteTest(unittest.TestCase):
             self.assertTrue(log.read_text().endswith(' actual failure'))
             self.assertLessEqual(log.stat().st_size, 1024 * 1024)
             self.assertFalse((failure / 'candidate-evidence/images.tar').exists())
+            self.assertEqual((failure / 'candidate-evidence/diagnostics/work/acceptance-0.log').read_text(), 'runtime cause')
+            self.assertTrue((failure / 'candidate-evidence/diagnostics/work/MAINTENANCE.txt').is_file())
+            self.assertFalse((failure / 'candidate-evidence/diagnostics/work/images.tar').exists())
             self.assertFalse(list(root.glob('.aig-promotion-*')))
 
     def test_reject_existing_failure_evidence_without_touching_it(self):

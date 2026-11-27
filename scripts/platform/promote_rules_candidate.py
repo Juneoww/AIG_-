@@ -117,6 +117,31 @@ def preserve_failure_evidence(root, destination):
                             size = item.stat().st_size
                             stream.seek(max(0, size - 1024 * 1024))
                             (target / item.name).write_bytes(stream.read(1024 * 1024))
+                    diagnostics = source / 'diagnostics'
+                    if diagnostics.is_dir() and not diagnostics.is_symlink():
+                        remaining, count, visited = 8 * 1024 * 1024, 0, 0
+                        for directory, dirs, names in os.walk(diagnostics, followlinks=False):
+                            visited += 1
+                            if visited > 128 or count >= 64 or remaining <= 0:
+                                break
+                            directory = Path(directory)
+                            depth = len(directory.relative_to(diagnostics).parts)
+                            dirs[:] = sorted(d for d in dirs if not (directory / d).is_symlink()) if depth < 4 else []
+                            for name in sorted(names):
+                                item = directory / name
+                                if count >= 64 or remaining <= 0:
+                                    break
+                                if (item.suffix not in ('.log', '.json') and name != 'MAINTENANCE.txt') or item.is_symlink() or not item.is_file():
+                                    continue
+                                limit = min(1024 * 1024, remaining)
+                                with item.open('rb') as stream:
+                                    stream.seek(max(0, item.stat().st_size - limit))
+                                    data = stream.read(limit)
+                                destination_file = target / 'diagnostics' / item.relative_to(diagnostics)
+                                destination_file.parent.mkdir(parents=True, exist_ok=True)
+                                destination_file.write_bytes(data)
+                                remaining -= len(data)
+                                count += 1
             except Exception as copy_error:
                 error.add_note('保留失败证据未完成: ' + str(copy_error))
         raise
