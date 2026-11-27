@@ -20,6 +20,12 @@ SPEC.loader.exec_module(FIXTURE)
 
 
 class BaselineFixtureTests(unittest.TestCase):
+    def test_missing_fault_marker_includes_actual_output_tail(self):
+        output = 'X' * 15000 + '\n真实规则入口失败原因'
+        with self.assertRaisesRegex(RuntimeError, '真实规则入口失败原因') as caught:
+            FIXTURE.require_fault_marker(output)
+        self.assertLess(len(str(caught.exception)), 14000)
+
     def test_each_reported_service_phase_checks_live_agent(self):
         source = (PLATFORM / "fixture/run_real_v112_inside.py").read_text(encoding="utf-8")
         tree = ast.parse(source)

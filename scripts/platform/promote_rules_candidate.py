@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """功能：两轮真实隔离验收通过后，从固定候选生成逐字节对应的规则入口。
 实现：快照全部测试输入；先验收候选，再去除唯一隔离守卫并验收正式入口。
-输入：--candidate 候选目录、--rules 旧规则包、--delivery 平台目录、--output 新目录。
-输出：验收通过后的入口、资源包和双轮证据；任一失败均不产生输出目录。
+输入：--candidate 候选目录、--rules 旧规则包、--delivery 平台目录、--output 新目录及 --failure-evidence 新目录。
+输出：验收通过后的入口、资源包和双轮证据；失败时不产生输出目录，另存限量诊断。
 依赖：真实生命周期夹具及其 Docker/镜像/磁盘依赖。不可使用外部通过标记替代测试。
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -95,13 +96,45 @@ def check_report(evidence):
         raise ValueError('真实验收阶段缺失或失败')
 
 
-def promote(candidate, rules, delivery, output):
+@contextmanager
+def preserve_failure_evidence(root, destination):
+    try:
+        yield
+    except BaseException as error:
+        if destination is not None:
+            try:
+                destination.mkdir()
+                (destination / 'failure.txt').write_text(str(error)[-12000:], encoding='utf-8')
+                for stage in ('candidate-evidence', 'formal-evidence'):
+                    source = root / stage
+                    if not source.is_dir() or source.is_symlink():
+                        continue
+                    target = destination / stage
+                    target.mkdir()
+                    files = sorted(p for p in source.iterdir() if p.suffix in ('.log', '.json') and p.is_file() and not p.is_symlink())
+                    for item in files[:32]:
+                        with item.open('rb') as stream:
+                            size = item.stat().st_size
+                            stream.seek(max(0, size - 1024 * 1024))
+                            (target / item.name).write_bytes(stream.read(1024 * 1024))
+            except Exception as copy_error:
+                error.add_note('保留失败证据未完成: ' + str(copy_error))
+        raise
+
+
+def promote(candidate, rules, delivery, output, failure_evidence=None):
     candidate, rules, delivery, output = map(Path, (candidate, rules, delivery, output))
     if output.exists() or output.is_symlink() or not output.parent.is_dir():
         raise ValueError('输出必须是不存在的新目录')
     if rules.is_symlink() or not rules.is_file():
         raise ValueError('旧规则包必须是普通文件')
-    with tempfile.TemporaryDirectory(prefix='.aig-promotion-', dir=output.parent) as tmp:
+    if failure_evidence is not None:
+        failure_evidence = Path(failure_evidence)
+        if (failure_evidence.exists() or failure_evidence.is_symlink() or
+                not failure_evidence.parent.is_dir() or failure_evidence.resolve() == output.resolve()):
+            raise ValueError('失败证据必须是与输出不同、且不存在的新目录')
+    with tempfile.TemporaryDirectory(prefix='.aig-promotion-', dir=output.parent) as tmp, \
+            preserve_failure_evidence(Path(tmp), failure_evidence):
         root = Path(tmp)
         snapshot_directory(candidate, root / 'candidate')
         snapshot_directory(delivery, root / 'delivery')
@@ -166,8 +199,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('candidate', 'rules', 'delivery', 'output'):
         parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument('--failure-evidence', required=True, type=Path, help='失败时保存少量日志和报告的新目录')
     args = parser.parse_args()
-    promote(args.candidate, args.rules, args.delivery, args.output)
+    promote(args.candidate, args.rules, args.delivery, args.output, failure_evidence=args.failure_evidence)
 
 
 if __name__ == '__main__':

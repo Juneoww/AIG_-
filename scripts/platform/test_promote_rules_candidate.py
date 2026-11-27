@@ -11,6 +11,59 @@ import promote_rules_candidate as promote
 
 
 class PromoteTest(unittest.TestCase):
+    def test_failed_fixture_retains_only_bounded_diagnostics_and_never_promotes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            candidate, rules, delivery, output = self.fixture(root)
+            failure = root / 'explicit-failure-evidence'
+            def fixture(tools, source_rules, platform, package, evidence, formal):
+                evidence.mkdir()
+                (evidence / 'report.json').write_text('{"stage": true}')
+                (evidence / 'rules-injected-failure.log').write_text('x' * (2 * 1024 * 1024) + ' actual failure')
+                (evidence / 'images.tar').write_bytes(b'large archive must not survive')
+                raise RuntimeError('验收失败')
+            with patch.object(promote, 'run_fixture', side_effect=fixture):
+                with self.assertRaisesRegex(RuntimeError, '验收失败'):
+                    promote.promote(candidate, rules, delivery, output, failure_evidence=failure)
+            self.assertFalse(output.exists())
+            self.assertEqual((failure / 'candidate-evidence/report.json').read_text(), '{"stage": true}')
+            log = failure / 'candidate-evidence/rules-injected-failure.log'
+            self.assertTrue(log.read_text().endswith(' actual failure'))
+            self.assertLessEqual(log.stat().st_size, 1024 * 1024)
+            self.assertFalse((failure / 'candidate-evidence/images.tar').exists())
+            self.assertFalse(list(root.glob('.aig-promotion-*')))
+
+    def test_reject_existing_failure_evidence_without_touching_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            candidate, rules, delivery, output = self.fixture(root)
+            failure = root / 'existing'
+            failure.mkdir()
+            (failure / 'keep.txt').write_text('keep')
+            with self.assertRaises(ValueError):
+                promote.promote(candidate, rules, delivery, output, failure_evidence=failure)
+            self.assertEqual((failure / 'keep.txt').read_text(), 'keep')
+            self.assertFalse(output.exists())
+
+    def test_formal_fixture_failure_retains_both_rounds_of_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            candidate, rules, delivery, output = self.fixture(root)
+            failure = root / 'failure-evidence'
+            def fixture(tools, source_rules, platform, package, evidence, formal):
+                evidence.mkdir()
+                report = {s: True for s in promote.REQUIRED_STAGES} if not formal else {'partial': True}
+                (evidence / 'report.json').write_text(json.dumps(report))
+                if formal:
+                    (evidence / 'fixture.log').write_text('formal failure detail')
+                    raise RuntimeError('正式验收失败')
+            with patch.object(promote, 'run_fixture', side_effect=fixture):
+                with self.assertRaisesRegex(RuntimeError, '正式验收失败'):
+                    promote.promote(candidate, rules, delivery, output, failure_evidence=failure)
+            self.assertFalse(output.exists())
+            self.assertTrue((failure / 'candidate-evidence/report.json').is_file())
+            self.assertEqual((failure / 'formal-evidence/fixture.log').read_text(), 'formal failure detail')
+
     def test_failed_candidate_never_delivers(self):
         with tempfile.TemporaryDirectory() as tmp:
             candidate, rules, delivery, output = self.fixture(Path(tmp))

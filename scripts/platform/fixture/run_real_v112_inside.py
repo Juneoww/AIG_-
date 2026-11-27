@@ -155,6 +155,11 @@ def wait_live_agent():
     raise RuntimeError('重建后的真实 Agent 未重新注册')
 
 
+def require_fault_marker(output):
+    if 'AIG_TEST_INJECTED_FAILURE_AFTER_SWAP' not in output:
+        raise RuntimeError('未到达交换后的故障注入点，规则入口输出尾部：\n' + output[-12000:])
+
+
 def main():
     if os.environ.get('AIG_ISOLATED_TEST_ONLY') != '1' or b'dockerd' not in Path('/proc/1/cmdline').read_bytes() or BASE.exists():
         raise RuntimeError('只允许在全新专用 dockerd 容器中运行')
@@ -200,8 +205,7 @@ def main():
         raise RuntimeError('规则候选的故障注入点已变化，需人工复核')
     candidate.write_text(body.replace(needle, needle + "printf 'AIG_TEST_INJECTED_FAILURE_AFTER_SWAP\\n' >&2\nfalse\n"), encoding='utf-8')
     output = entry('rules-injected-failure', ['bash', candidate], expect=1)
-    if 'AIG_TEST_INJECTED_FAILURE_AFTER_SWAP' not in output:
-        raise RuntimeError('未到达交换后的故障注入点')
+    require_fault_marker(output)
     assert p.current_rules() == before_rules
     assert_history()
     assert p.volume_hash(d.SOURCE_AGENT, layout['checker_volume']['Name']) == checker
