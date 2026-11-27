@@ -132,8 +132,21 @@ def docker_object(kind, ident):
 
 def compare_live(record):
     actual = docker_object('container', record['Id'])
-    for key in ('Id', 'Name', 'Image', 'Config', 'HostConfig', 'Mounts'):
+    for key in ('Id', 'Name', 'Image', 'Config', 'HostConfig'):
         require(actual.get(key) == record.get(key), '容器现场与证据不一致: ' + key)
+    def mounts_by_destination(value):
+        require(isinstance(value, list), '容器挂载必须为列表')
+        indexed = {}
+        for mount in value:
+            require(isinstance(mount, dict), '容器挂载必须为对象')
+            destination = mount.get('Destination')
+            require(isinstance(destination, str) and destination and destination not in indexed,
+                    '容器挂载目标无效或重复')
+            indexed[destination] = mount
+        return indexed
+    # Docker inspect 的挂载列表可能改变顺序；每个目标的所有字段仍须完全一致。
+    require(mounts_by_destination(actual.get('Mounts')) == mounts_by_destination(record.get('Mounts')),
+            '容器现场与证据不一致: Mounts')
     require(actual.get('NetworkSettings', {}).get('Networks') == record.get('NetworkSettings', {}).get('Networks'),
             '容器网络现场与证据不一致')
     require(actual.get('State', {}).get('Running') is True and

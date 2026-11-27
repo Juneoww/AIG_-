@@ -1,4 +1,5 @@
 """规则/平台交接适配器必须验证维护防护并拒绝未知网络布局。"""
+import copy
 import importlib.util
 import os
 from pathlib import Path
@@ -20,6 +21,63 @@ class DriverTest(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+
+    def live_mount_case(self, expected_mounts, actual_mounts):
+        driver = self.driver()
+        evidence = {'Id': 'web-id', 'Name': '/web', 'Image': 'sha256:image',
+                    'Config': {'Image': 'web:tag'}, 'HostConfig': {},
+                    'Mounts': expected_mounts, 'NetworkSettings': {'Networks': {}},
+                    'State': {'Running': True, 'Health': {'Status': 'healthy'}}}
+        actual = copy.deepcopy(evidence)
+        actual['Mounts'] = actual_mounts
+        driver.docker_object = lambda kind, ident: actual if kind == 'container' else {'Id': evidence['Image']}
+        return driver, evidence, actual
+
+    def test_compare_live_accepts_mount_order_only_change(self):
+        # 来自隔离演练现场：同一 Web 的两个 Docker inspect 仅将 uploads 移至首位。
+        paths = [('/opt/aig/v1.1.1/data', '/app/data'), ('/opt/aig/v1.1.1/db', '/app/db'),
+                 ('/opt/aig/v1.1.1/logs', '/app/logs'),
+                 ('/opt/aig/rule-data/fingerprints', '/app/data/fingerprints'),
+                 ('/opt/aig/rule-data/vuln', '/app/data/vuln'),
+                 ('/opt/aig/rule-data/vuln_en', '/app/data/vuln_en'),
+                 ('/opt/aig/v1.1.1/uploads', '/app/uploads')]
+        mounts = [{'Type': 'bind', 'Source': source, 'Destination': destination,
+                   'Mode': '', 'RW': True, 'Propagation': 'rprivate'} for source, destination in paths]
+        reordered = [copy.deepcopy(mounts[-1]), *copy.deepcopy(mounts[:-1])]
+        driver, evidence, actual = self.live_mount_case(mounts, reordered)
+        self.assertEqual(driver.compare_live(evidence), actual)
+
+    def test_compare_live_rejects_malformed_and_duplicate_destinations(self):
+        mount = {'Destination': '/a', 'Type': 'bind', 'Source': '/a', 'RW': True}
+        invalid = [[mount, copy.deepcopy(mount)], [{'Type': 'bind'}],
+                   [{'Destination': '', 'Type': 'bind'}], [{'Destination': []}],
+                   [{'Destination': 1}], ['invalid'], {'Destination': '/a'}, None]
+        for mounts in invalid:
+            with self.subTest(mounts=mounts):
+                driver, evidence, _ = self.live_mount_case(copy.deepcopy(mounts), copy.deepcopy(mounts))
+                with self.assertRaises(ValueError):
+                    driver.compare_live(evidence)
+                for expected, actual in (([mount], mounts), (mounts, [mount])):
+                    driver, evidence, _ = self.live_mount_case(copy.deepcopy(expected), copy.deepcopy(actual))
+                    with self.assertRaises(ValueError):
+                        driver.compare_live(evidence)
+
+    def test_compare_live_rejects_changed_missing_or_extra_mount(self):
+        mounts = [{'Destination': '/a', 'Type': 'bind', 'Source': '/a', 'RW': True},
+                  {'Destination': '/b', 'Type': 'volume', 'Name': 'checker', 'RW': False}]
+        changed = copy.deepcopy(mounts)
+        changed[0]['RW'] = False
+        changed_source = copy.deepcopy(mounts)
+        changed_source[0]['Source'] = '/other'
+        changed_field = copy.deepcopy(mounts)
+        changed_field[0]['Propagation'] = 'shared'
+        cases = [changed, changed_source, changed_field, mounts[:1], mounts + [{'Destination': '/c', 'Type': 'bind'}],
+                 [mounts[0], {'Destination': '/other', 'Type': 'volume', 'Name': 'checker', 'RW': False}]]
+        for actual in cases:
+            with self.subTest(actual=actual):
+                driver, evidence, _ = self.live_mount_case(copy.deepcopy(mounts), actual)
+                with self.assertRaises(ValueError):
+                    driver.compare_live(evidence)
 
     def test_hung_command_times_out(self):
         driver = self.driver()
