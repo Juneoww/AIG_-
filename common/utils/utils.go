@@ -482,11 +482,11 @@ func RunCmdWithContext(ctx context.Context, dir, name string, arg []string, call
 
 	// 命令行执行,stdio读取
 	cmd := exec.CommandContext(ctx, name, arg...)
+	configureRunCmdCancellation(cmd)
 	cmd.Dir = dir
 	cmd.Env = os.Environ()
-	// 获取命令行
-	cmdStr := name + " " + strings.Join(arg, " ")
-	gologger.Infof("开始执行命令: %s", cmdStr)
+	// 参数可能包含密钥和用户提示，只记录可执行文件名与参数数量。
+	gologger.Infof("开始执行命令: %s（参数数目: %d）", filepath.Base(name), len(arg))
 	// 使用管道获取标准输出
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

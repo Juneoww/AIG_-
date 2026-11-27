@@ -74,11 +74,14 @@ func IPAddressesIPnet(ipnet *net.IPNet) (ips []string) {
 	finish := (start & mask) | (mask ^ 0xffffffff)
 
 	// loop through addresses as uint32
-	for i := start; i <= finish; i++ {
+	for i := start; ; i++ {
 		// convert back to net.IP
 		ip := make(net.IP, 4)
 		binary.BigEndian.PutUint32(ip, i)
 		ips = append(ips, ip.String())
+		if i == finish {
+			break
+		}
 	}
 	return ips
 }

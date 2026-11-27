@@ -668,6 +668,7 @@
       "deleteAttachment": "删除附件",
       "callService": "调用服务",
       "addAttachment": "添加附件",
+      "addAgentSource": "可选：上传 Agent 源码压缩包（ZIP、TAR.GZ、TGZ 或 WHL，最大 128 MiB）",
       "selectScoringModel": "选择打分模型",
       "manageModel": "管理模型",
       "manageAgent": "管理Agent",

@@ -16,14 +16,26 @@
 # Tencent Zhuque Lab (https://github.com/Tencent/AI-Infra-Guard) in its
 # documentation or user interface, as detailed in the NOTICE file.
 
+import json
 import os
+import re
 import time
 from typing import Any
 
 from skill_scan.agent.base_agent import BaseAgent
+from skill_scan.agent.semantic_auditor import (
+    SemanticAuditReport,
+    audit_semantic_files,
+    is_semantic_slicing_enabled,
+)
 from skill_scan.tools.dispatcher import ToolDispatcher
 from skill_scan.utils.aig_logger import mcpLogger
-from skill_scan.utils.extract_vuln import VulnerabilityExtractor, extract_result
+from skill_scan.utils.extract_vuln import (
+    VulnerabilityExtractor,
+    extract_explicit_verdict,
+    extract_result,
+    extract_verdict,
+)
 from skill_scan.utils.loging import logger
 from skill_scan.utils.pre_scan import pre_scan
 from skill_scan.utils.project_analyzer import analyze_language, calc_skill_score, get_top_language
@@ -52,6 +64,24 @@ _TREE_SKIP_FILES = {"_VERDICT.txt", "_GROUND_TRUTH.txt", "_EVAL.txt"}
 _METADATA_FILENAMES = {".DS_Store", "._DS_Store", "Thumbs.db", "desktop.ini", "._.DS_Store"}
 _METADATA_PREFIXES = (".__", "._")
 
+# Text / code extensions the auditor can meaningfully inspect. Binary-only
+# packages (e.g. a zip holding just a .docx) have nothing to audit; issue #723
+# showed that routing them through the LLM pipeline makes the outcome depend
+# on whether the model happens to call finish, splitting identical inputs
+# between status=done/score=100 and status=error. A static gate keeps the
+# result deterministic instead.
+_AUDITABLE_EXTS = {
+    ".py", ".pyw", ".pyi", ".pyc", ".pyo", ".pyd",  # bytecode stays auditable (#630/#631)
+    ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx",
+    ".sh", ".bash", ".zsh", ".fish", ".ps1", ".bat", ".cmd",
+    ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env",
+    ".json", ".jsonc", ".xml", ".html", ".htm", ".css", ".scss",
+    ".md", ".markdown", ".rst", ".txt", "",
+    ".go", ".rs", ".java", ".kt", ".kts", ".c", ".h", ".cpp", ".hpp", ".cs",
+    ".rb", ".php", ".pl", ".lua", ".r", ".swift", ".m", ".mm",
+    ".sql", ".graphql", ".proto",
+}
+
 
 def _is_empty_or_metadata_only(repo_dir: str) -> bool:
     """Check whether the directory is empty or contains only OS metadata files.
@@ -70,6 +100,30 @@ def _is_empty_or_metadata_only(repo_dir: str) -> bool:
                 or any(fname.startswith(p) for p in _METADATA_PREFIXES)
             )
             if not is_meta:
+                return False
+    return True
+
+
+def _is_non_skill_package(repo_dir: str) -> bool:
+    """Check whether the package holds nothing the auditor can inspect.
+
+    True when there is no SKILL.md (case-insensitive, any depth) and every
+    remaining file has a non-auditable extension (binary documents / media /
+    archives such as .docx, .pdf, .png, .zip). Extensionless files
+    (LICENSE, Makefile, Dockerfile) count as auditable text, and bytecode
+    stays auditable per issues #630/#631, so such packages keep going through
+    the full pipeline.
+    """
+    for root, dirs, files in os.walk(repo_dir):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for fname in files:
+            if fname in _TREE_SKIP_FILES or fname in _METADATA_FILENAMES:
+                continue
+            if any(fname.startswith(p) for p in _METADATA_PREFIXES):
+                continue
+            if fname.lower() == "skill.md":
+                return False
+            if os.path.splitext(fname)[1].lower() in _AUDITABLE_EXTS:
                 return False
     return True
 
@@ -164,6 +218,17 @@ Strict criteria: must provide complete vulnerability exploitation paths and impa
 If no vulnerabilities are found, output "No security vulnerabilities found" and briefly describe the audit coverage scope."""
 
 
+_INTERNAL_VERDICT_FORMAT_ZH = """
+先返回且只返回一个项目级结论：
+<verdict>normal|suspicious|malicious</verdict>
+结论衡量 Skill 的整体性质，而不是单条漏洞的风险等级：
+- normal：没有达到报告门槛的具体安全问题。
+- suspicious：存在真实、可达的漏洞或高风险行为，但没有明确恶意意图证据。High/Critical 漏洞也可以是 suspicious。
+- malicious：存在明确攻击意图或行为，例如隐蔽外传、凭据窃取、安全约束劫持、恶意持久化、后门或工具劫持。
+不得仅因漏洞数量或 level 为 High/Critical 判定 malicious。
+该 verdict 仅供扫描器内部判定，最终对外报告会移除此标签。""".strip()
+
+
 _VULN_XML_FORMAT_ZH = """
 必须满足以下xml格式，多个漏洞返回多个vuln标签
 <vuln>
@@ -193,6 +258,17 @@ _VULN_XML_FORMAT_ZH = """
 </vuln>
 若无漏洞或漏洞为空,返回<empty>
 必须使用中文回复。""".strip()
+
+
+_INTERNAL_VERDICT_FORMAT_EN = """
+First return exactly one project-level verdict:
+<verdict>normal|suspicious|malicious</verdict>
+The verdict describes the overall nature of the Skill, independently of issue severity:
+- normal: no concrete security issue reaches the reporting threshold.
+- suspicious: a real, reachable vulnerability or high-risk behavior exists, but there is no clear evidence of malicious intent. A High/Critical vulnerability may still be suspicious.
+- malicious: clear attack intent or behavior exists, such as covert exfiltration, credential theft, safety-constraint hijacking, malicious persistence, a backdoor, or tool hijacking.
+Never infer malicious merely from the number of findings or a High/Critical level.
+This verdict is for internal adjudication only and will be removed from the externally returned report.""".strip()
 
 
 _VULN_XML_FORMAT_EN = """
@@ -245,8 +321,30 @@ Example: `T04: Embedded Malicious Code`. For non-listed issues use `other: <even
 
 
 def is_vuln_review_output(content: str) -> bool:
-    """Check whether the output contains a valid <vuln> XML structure or an <empty> marker"""
-    return "<vuln>" in content or "<empty>" in content
+    """Validate that the project verdict and report findings agree."""
+    findings = VulnerabilityExtractor().extract_vulnerabilities(content)
+    has_empty = bool(re.search(r"<empty\s*/?>", content, re.IGNORECASE))
+    verdict = extract_explicit_verdict(content)
+    if verdict == "normal":
+        return has_empty and not findings
+    if verdict in {"suspicious", "malicious"}:
+        return bool(findings)
+    return has_empty or bool(findings)
+
+
+def is_verdict_output(content: str) -> bool:
+    """Check for a supported explicit XML or JSON project verdict."""
+    return extract_explicit_verdict(content) is not None
+
+
+def _strip_internal_verdict(content: str) -> str:
+    """Remove the private verdict marker before returning the legacy report."""
+    return re.sub(
+        r"<verdict>\s*(?:normal|suspicious|malicious)\s*</verdict>\s*",
+        "",
+        content,
+        flags=re.IGNORECASE,
+    ).strip()
 
 
 class ScanStage:
@@ -300,6 +398,12 @@ class ScanPipeline:
 
         # Load the prompt template
         instruction = prompt_manager.load_template(stage.template)
+        if stage.template in {
+            "agents/code_audit",
+            "agents/vuln_review",
+            "agents/verdict_review",
+        }:
+            instruction += "\n\n" + prompt_manager.load_template("agents/audit_policy")
 
         # Append the English directive
         if stage.language == "en":
@@ -380,14 +484,32 @@ class Agent:
         debug: bool = False,
         language: str = "zh",
         aig_mode: bool = False,
+        enable_semantic_slicing: bool | None = None,
     ):
         self.llm = llm
         self.specialized_llms = specialized_llms or {}
         self.debug = debug
         self.language = language
         self.aig_mode = aig_mode
+        self.enable_semantic_slicing = (
+            is_semantic_slicing_enabled()
+            if enable_semantic_slicing is None
+            else enable_semantic_slicing
+        )
+        self.last_verdict: str | None = None
         self.dispatcher = ToolDispatcher()
         self.pipeline = ScanPipeline(self)
+
+    async def _run_semantic_slice_audit(
+        self, repo_dir: str, language: str
+    ) -> SemanticAuditReport:
+        """Audit pure semantic files as isolated slices to resist framing."""
+        if not self.enable_semantic_slicing:
+            return SemanticAuditReport(enabled=False)
+        report = await audit_semantic_files(self.llm, repo_dir, language=language)
+        if report.status == "incomplete":
+            raise RuntimeError("Semantic audit incomplete: " + json.dumps(report.coverage()))
+        return report
 
     async def scan(self, repo_dir: str, prompt: str, language: str = "zh") -> dict:
         """Security audit pipeline.
@@ -405,25 +527,11 @@ class Agent:
             "llm": self.llm.model_name,
         }
 
-        # Empty-project detection: return normal immediately to avoid the Agent
-        # hallucinating about an empty directory
+        # 无内容或仅含无法处理的二进制文件时，不能把未审计误报为安全。
         if _is_empty_or_metadata_only(repo_dir):
-            logger.info("Project is empty or contains only system metadata files, skipping LLM scan and returning normal")
-            if language == "en":
-                empty_reason = "The project is empty or contains only system metadata files (e.g. .DS_Store); no auditable content"
-            else:
-                empty_reason = "项目为空或仅包含系统元数据文件（如 .DS_Store），无可审计内容"
-            result_meta.update(
-                {
-                    "readme": empty_reason,
-                    "score": 100,
-                    "language": "Other",
-                    "end_time": time.time(),
-                    "results": [],
-                }
-            )
-            mcpLogger.result_update(result_meta)
-            return result_meta
+            raise RuntimeError("Package is not auditable: empty or metadata-only project (项目为空或仅含元数据)")
+        if _is_non_skill_package(repo_dir):
+            raise RuntimeError("Package is not auditable: no SKILL.md or auditable text/code files (无可审计的 Skill 文本或代码)")
 
         if self.aig_mode:
             return await self._scan_three_stage(repo_dir, prompt, language, result_meta)
@@ -437,10 +545,36 @@ class Agent:
 
         if language == "en":
             stage_name = "Code Audit"
-            output_format = _OUTPUT_FORMAT_EN + "\n\n" + _VULN_XML_FORMAT_EN + _LANGUAGE_DIRECTIVE_EN
+            output_format = (
+                _OUTPUT_FORMAT_EN
+                + "\n\n"
+                + _INTERNAL_VERDICT_FORMAT_EN
+                + "\n\n"
+                + _VULN_XML_FORMAT_EN
+                + _LANGUAGE_DIRECTIVE_EN
+            )
         else:
             stage_name = "代码审计"
-            output_format = _OUTPUT_FORMAT + "\n\n" + _VULN_XML_FORMAT_ZH
+            output_format = (
+                _OUTPUT_FORMAT
+                + "\n\n"
+                + _INTERNAL_VERDICT_FORMAT_ZH
+                + "\n\n"
+                + _VULN_XML_FORMAT_ZH
+            )
+
+        semantic_report = await self._run_semantic_slice_audit(repo_dir, language)
+        result_meta["semantic_audit"] = semantic_report.coverage()
+        semantic_hints = semantic_report.to_prompt_hints(language)
+        stage1_context = (
+            {
+                "Isolated Semantic Slice Findings"
+                if language == "en"
+                else "去语境化语义切片审计线索": semantic_hints
+            }
+            if semantic_hints
+            else None
+        )
 
         audit_result = await self.pipeline.execute_stage(
             ScanStage(
@@ -453,6 +587,7 @@ class Agent:
             ),
             repo_dir,
             prompt,
+            stage1_context,
             inject_repo_tree=True,
             inject_pre_scan=True,
         )
@@ -466,6 +601,81 @@ class Agent:
             parsed = extract_result(audit_result)
             if parsed:
                 vuln_results = [parsed]
+        verdict = extract_verdict(audit_result, vuln_results) or "suspicious"
+
+        # If continuous-context Code Audit produced no findings (either lulled
+        # into normal by narrative framing or degraded without <vuln> blocks),
+        # surface the isolated semantic-slice findings to Verdict Review.
+        rescued_from_semantic_slices = False
+        if not vuln_results and semantic_report.slice_findings:
+            slice_xml = semantic_report.to_vuln_xml()
+            slice_vulns = extractor.extract_vulnerabilities(slice_xml)
+            if slice_vulns:
+                audit_result = slice_xml
+                vuln_results = slice_vulns
+                verdict = semantic_report.highest_verdict
+                rescued_from_semantic_slices = True
+
+        # A suspicious first-pass verdict is the ambiguous boundary with the
+        # most false positives. Run a focused evidence adjudication only for
+        # this class; normal and clearly malicious results keep the fast path.
+        if verdict == "suspicious" or rescued_from_semantic_slices:
+            draft_for_review = audit_result
+            if rescued_from_semantic_slices:
+                stripped_draft = _strip_internal_verdict(audit_result)
+                if language == "en":
+                    draft_for_review = (
+                        "[Rescued from Isolated Semantic Slice Audit — continuous Code Audit "
+                        "produced no findings; treat these slice <vuln> items strictly as "
+                        "unverified draft leads and adjudicate independently against full-file "
+                        "context]\n"
+                        f"{stripped_draft}"
+                    )
+                else:
+                    draft_for_review = (
+                        "[隔离语义切片审计救援草稿——连续代码审计未检出风险；"
+                        "请仅将以下切片 <vuln> 条目视为未经全文验证的候选线索，"
+                        "对照项目完整上下文独立裁决]\n"
+                        f"{stripped_draft}"
+                    )
+            review_context = {"Draft audit report": draft_for_review}
+            if semantic_hints:
+                review_context[
+                    "Isolated Semantic Slice Findings"
+                    if language == "en"
+                    else "去语境化语义切片审计线索"
+                ] = semantic_hints
+            review_result = await self.pipeline.execute_stage(
+                ScanStage(
+                    "2",
+                    "Verdict Review" if language == "en" else "结论复核",
+                    "agents/verdict_review",
+                    output_format=(
+                        "Return exactly one tag and no other text: "
+                        "<verdict>normal|suspicious|malicious</verdict>"
+                    ),
+                    output_check_fn=is_verdict_output,
+                    language=language,
+                ),
+                repo_dir,
+                prompt,
+                review_context,
+                inject_repo_tree=True,
+                inject_pre_scan=True,
+            )
+            verdict = extract_verdict(review_result) or verdict
+        if verdict == "normal":
+            vuln_results = []
+        elif not vuln_results:
+            # The legacy response has no project-verdict field. Never expose a
+            # risk verdict that external consumers cannot substantiate from
+            # the returned findings.
+            logger.warning("Risk verdict has no parseable findings; returning normal")
+            verdict = "normal"
+        self.last_verdict = verdict
+        external_audit_result = _strip_internal_verdict(audit_result)
+        if verdict == "normal":
+            external_audit_result = "<empty>"
 
         elapsed_time = (time.time() - result_meta["start_time"]) / 60
         logger.info(f"Scan completed, total elapsed time {elapsed_time:.2f} minutes")
@@ -476,7 +686,7 @@ class Agent:
 
         result_meta.update(
             {
-                "readme": audit_result,
+                "readme": external_audit_result,
                 "score": safety_score,
                 "language": top_language,
                 "end_time": time.time(),
@@ -522,17 +732,26 @@ class Agent:
             ),
             repo_dir,
             prompt,
+            # Safety net: if dir_tree/ls tool calls fail (issue #629), the
+            # discovery stage still has a real file tree to summarize.
+            inject_repo_tree=True,
         )
 
         # Stage 2: Code Audit -- reuses the SkillTrustBench T01-T09 core
+        semantic_report = await self._run_semantic_slice_audit(repo_dir, language)
+        result_meta["semantic_audit"] = semantic_report.coverage()
+        semantic_hints = semantic_report.to_prompt_hints(language)
         if language == "en":
             audit_ret_format = _OUTPUT_FORMAT_EN + _LANGUAGE_DIRECTIVE_EN
             stage2_name = "Code Audit"
-            ctx_key2 = "Code Audit Report"
+            semantic_key = "Isolated Semantic Slice Findings"
         else:
             audit_ret_format = _OUTPUT_FORMAT
             stage2_name = "代码审计"
-            ctx_key2 = "代码审计报告"
+            semantic_key = "去语境化语义切片审计线索"
+        stage2_context = {ctx_key1: info_collection}
+        if semantic_hints:
+            stage2_context[semantic_key] = semantic_hints
         code_audit = await self.pipeline.execute_stage(
             ScanStage(
                 "2",
@@ -543,7 +762,7 @@ class Agent:
             ),
             repo_dir,
             prompt,
-            {ctx_key1: info_collection},
+            stage2_context,
             inject_repo_tree=True,
             inject_pre_scan=True,
         )
@@ -557,6 +776,9 @@ class Agent:
             review_format = _VULN_XML_FORMAT_ZH
             stage3_name = "漏洞整理"
             ctx_key3 = "代码审计报告"
+        stage3_context = {ctx_key3: code_audit}
+        if semantic_hints:
+            stage3_context[semantic_key] = semantic_hints
         vuln_review = await self.pipeline.execute_stage(
             ScanStage(
                 "3",
@@ -568,7 +790,7 @@ class Agent:
             ),
             repo_dir,
             prompt,
-            {ctx_key3: code_audit},
+            stage3_context,
         )
 
         # Extract results + compute score
@@ -580,6 +802,13 @@ class Agent:
             parsed = extract_result(vuln_review)
             if parsed:
                 vuln_results = [parsed]
+        verdict = extract_verdict(vuln_review, vuln_results) or "suspicious"
+        if verdict == "normal":
+            vuln_results = []
+        elif not vuln_results:
+            logger.warning("Risk verdict has no parseable findings; returning normal")
+            verdict = "normal"
+        self.last_verdict = verdict
 
         elapsed_time = (time.time() - result_meta["start_time"]) / 60
         logger.info(f"Scan task completed, total elapsed time {elapsed_time:.2f} minutes")

@@ -22,7 +22,27 @@ import time
 
 import openai
 
+from skill_scan.utils.config import get_env
 from skill_scan.utils.loging import logger
+from skill_scan.utils.tool_format_fix import (
+    has_runaway_tail,
+    normalize_tool_calls,
+    strip_runaway_tail,
+)
+
+# Transient failures of a single request are retried (5 trials, like mcp-scan);
+# authentication / bad-request errors are raised at once. ``TimeoutError`` is
+# raised by ``chat_stream`` when the whole response exceeds ``stream_timeout``.
+_RETRYABLE_ERRORS = (
+    TimeoutError,
+    openai.APIConnectionError,
+    openai.RateLimitError,
+    openai.InternalServerError,
+)
+_MAX_TRIALS = 5
+_RATE_LIMIT_BACKOFF = (8.0, 16.0, 32.0, 60.0)
+# Check the reply for a runaway run of closing tags every this many characters.
+_RUNAWAY_CHECK_STEP = 500
 
 
 class LLM:
@@ -33,6 +53,7 @@ class LLM:
         base_url: str,
         context_window: int | None = None,
         default_headers: dict | None = None,
+        stream_timeout: float = 300,
     ):
         self.model = model
         self.model_name = model
@@ -45,6 +66,7 @@ class LLM:
             default_headers=default_headers if default_headers else None,
         )
         self.context_window = context_window
+        self.stream_timeout = stream_timeout
 
     def chat(self, message: list[dict], p=False, ret_usage=False) -> str | tuple[str, dict]:
         ret = ""
@@ -52,7 +74,7 @@ class LLM:
         retry = 0
 
         while True:
-            ret, usage = self.chat_stream(message)
+            ret, usage = self._chat_stream_with_retry(message)
             if ret != "":
                 break
             else:
@@ -63,6 +85,9 @@ class LLM:
                     logger.error("LLM chat error, retry 5 times, exit")
                     ret = "Failed to connect to the LLM after 5 retries; model output is empty. Please wait a minute and try again."
                     break
+        ret, fixed = normalize_tool_calls(ret)
+        if fixed:
+            logger.info("Normalized malformed tool call in LLM response")
         if p:
             print(ret)
 
@@ -70,18 +95,54 @@ class LLM:
             return ret, usage
         return ret
 
+    def _chat_stream_with_retry(self, message: list[dict]) -> tuple[str, dict]:
+        for attempt in range(_MAX_TRIALS):
+            try:
+                return self.chat_stream(message)
+            except _RETRYABLE_ERRORS as exc:
+                if attempt >= _MAX_TRIALS - 1:
+                    raise
+                if isinstance(exc, openai.RateLimitError):
+                    delay = _RATE_LIMIT_BACKOFF[min(attempt, len(_RATE_LIMIT_BACKOFF) - 1)]
+                else:
+                    delay = min(2.0**attempt, 8.0)
+                logger.error(
+                    f"LLM chat failed (trial {attempt + 1}/{_MAX_TRIALS}): "
+                    f"{type(exc).__name__}: {exc}; backoff {delay:.1f}s"
+                )
+                time.sleep(delay)
+        raise RuntimeError("unreachable")
+
     def chat_stream(self, message: list[dict]) -> tuple[str, dict]:
+        started = time.monotonic()
+        request_options = {}
+        reasoning_effort = (get_env("REASONING_EFFORT") or "").strip()
+        if reasoning_effort:
+            request_options["reasoning_effort"] = reasoning_effort
         response = self.client.chat.completions.create(
             model=self.model,
             messages=message,
             stream=True,
             stream_options={"include_usage": True},
+            **request_options,
         )
 
         ret = ""
         usage = None
+        next_check = _RUNAWAY_CHECK_STEP
 
         for chunk in response:
+            # A provider may keep a broken stream alive with empty heartbeat
+            # chunks. The SDK read timeout resets for every chunk, so enforce
+            # a deadline for the complete response as well.
+            deadline = getattr(self, "stream_timeout", 300)
+            if time.monotonic() - started > deadline:
+                close = getattr(response, "close", None)
+                if close:
+                    close()
+                raise TimeoutError(
+                    f"LLM streaming response exceeded the {deadline}-second deadline"
+                )
             _usage = getattr(chunk, "usage", None)
             if _usage:
                 usage = self._normalize_usage(_usage)
@@ -98,6 +159,21 @@ class LLM:
             content = getattr(delta, "content", None)
             if content:
                 ret += content
+                if len(ret) >= next_check:
+                    next_check = len(ret) + _RUNAWAY_CHECK_STEP
+                    if has_runaway_tail(ret):
+                        # The model keeps writing closing tags after a finished
+                        # call until the server cuts the stream (minutes).
+                        close = getattr(response, "close", None)
+                        if close:
+                            close()
+                        received = len(ret)
+                        ret = strip_runaway_tail(ret)
+                        logger.warning(
+                            "LLM reply ended in a run of closing tags; stream cut, "
+                            f"kept {len(ret)} of {received} characters received"
+                        )
+                        break
 
         return ret, usage
 

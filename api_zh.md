@@ -508,6 +508,9 @@ curl -X POST http://localhost:8088/api/v1/app/taskapi/tasks \
 | eval_model.base_url | string | 否 | 基础 URL |
 | language | string | 否 | 语言代码，如 "zh" 或 "en" |
 | prompt | string | 否 | 额外扫描说明 |
+| attachments | string | 否 | 已上传的单个源码压缩包路径（`.zip`、`.whl`、`.tar.gz` 或 `.tgz`），用于结合源码扫描 Agent。 |
+
+压缩包下载上限为 128 MiB，解压总量上限为 512 MiB，单文件上限为 64 MiB，最多 10,000 项；拒绝链接、特殊文件及越过解压目录的路径。仍需提供 Agent 配置，不传附件时沿用原动态扫描。
 
 #### 预先保存 Agent 配置（方式一的前提）
 

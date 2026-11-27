@@ -13,7 +13,7 @@ const useMcpServices = () => {
       icon: 'Bot',
       placeholderPrefix: t('mcpServices.agentScan.placeholderPrefix'),
       placeholder: t('mcpServices.agentScan.placeholder', { returnObjects: true }),
-      attachmentTypes: [],
+      attachmentTypes: ['.zip', '.tar.gz', '.tgz', '.whl'],
       model: 'yes',
       modelTips: '{model}'
     },

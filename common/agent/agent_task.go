@@ -37,7 +37,7 @@ func (m *AgentTask) GetName() string {
 	return TaskTypeAgentScan
 }
 
-func (m *AgentTask) Execute(ctx context.Context, request TaskRequest, callbacks TaskCallbacks) error {
+func (m *AgentTask) Execute(ctx context.Context, request TaskRequest, callbacks TaskCallbacks) (resultErr error) {
 	type EvalModel struct {
 		Model         string `json:"model"`
 		ApiKey        string `json:"token"`
@@ -67,6 +67,23 @@ func (m *AgentTask) Execute(ctx context.Context, request TaskRequest, callbacks 
 	}
 	if params.EvalModel.BaseUrl == "" {
 		return errors.New("eval_model.base_url is required")
+	}
+	if len(request.Attachments) > 1 {
+		return errors.New("Agent scan accepts at most one source archive")
+	}
+	var repoDir string
+	if len(request.Attachments) == 1 {
+		var cleanup func() error
+		var err error
+		repoDir, cleanup, err = prepareAgentRepo(ctx, m.Server, request.SessionId, request.Attachments[0])
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := cleanup(); err != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("clean up source attachment: %w", err))
+			}
+		}()
 	}
 
 	// Set default max_concurrent
@@ -102,6 +119,12 @@ func (m *AgentTask) Execute(ctx context.Context, request TaskRequest, callbacks 
 	argv = append(argv, "--agent_provider", tmpFile.Name())
 	argv = append(argv, "--language", language)
 	argv = append(argv, "--aig-mode")
+	if request.Content != "" {
+		argv = append(argv, "--prompt", request.Content)
+	}
+	if repoDir != "" {
+		argv = append(argv, "--repo", repoDir)
+	}
 
 	// Define task titles
 	var taskTitles []string

@@ -35,8 +35,8 @@ class ToolDispatcher:
         NOTE: __init__ must be synchronous. We do lazy MCP connection on first remote usage.
         """
 
-    async def get_all_tools_prompt(self) -> str:
-        return get_tools_prompt([])
+    async def get_all_tools_prompt(self, exclude_tools: set[str] | None = None) -> str:
+        return get_tools_prompt([], exclude_tools=exclude_tools)
 
     async def call_tool(self, tool_name: str, args: Dict[str, Any], context: Optional["ToolContext"] = None) -> str:
         """统一调用入口：自动识别是本地还是远程工具"""

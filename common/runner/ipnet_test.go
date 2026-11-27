@@ -19,11 +19,33 @@
 package runner
 
 import (
+	"context"
+	"os"
+	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestIPAddresses_LastIPv4DoesNotWrap(t *testing.T) {
+	if os.Getenv("AIG_TEST_LAST_IPV4") == "1" {
+		ips, err := IPAddresses("255.255.255.254/31")
+		require.NoError(t, err)
+		require.Equal(t, []string{"255.255.255.254", "255.255.255.255"}, ips)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestIPAddresses_LastIPv4DoesNotWrap$")
+	cmd.Env = append(os.Environ(), "AIG_TEST_LAST_IPV4=1", "GOMEMLIMIT=64MiB")
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("CIDR expansion did not stop at the last IPv4 address: %v", ctx.Err())
+	}
+	require.NoError(t, err, string(out))
+}
 
 // collectTargets 将 chan string 收集为 []string，便于断言
 func collectTargets(ch chan string) []string {

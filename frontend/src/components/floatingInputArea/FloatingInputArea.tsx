@@ -1133,7 +1133,7 @@ const FloatingInputArea: React.FC<FloatingInputAreaProps> = ({
   const shouldShowEvaluationButton = taskType === 'Model-Redteam-Report';
 
   // Decide whether the add-attachment button should be shown
-  const shouldShowAttachmentButton = taskType === 'AI-Infra-Scan' || taskType === 'Mcp-Scan' || taskType === 'Skill-Scan';
+  const shouldShowAttachmentButton = taskType === 'AI-Infra-Scan' || taskType === 'Mcp-Scan' || taskType === 'Skill-Scan' || taskType === 'Agent-Scan';
 
   const scrollJoyrideTargetIntoView = useCallback((selector?: Step['target']) => {
     if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -1907,7 +1907,7 @@ const FloatingInputArea: React.FC<FloatingInputAreaProps> = ({
                 </TooltipContent>
               </Tooltip>
               
-              {/* Add-attachment button - shown only for AI-Infra-Scan or Mcp-Scan task types */}
+              {/* Source attachments are optional for Agent scans. */}
               {shouldShowAttachmentButton && (
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -1955,7 +1955,7 @@ const FloatingInputArea: React.FC<FloatingInputAreaProps> = ({
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>
-                    <p>{t('floatingInputArea.buttons.addAttachment')}</p>
+                    <p>{t(taskType === 'Agent-Scan' ? 'floatingInputArea.buttons.addAgentSource' : 'floatingInputArea.buttons.addAttachment')}</p>
                   </TooltipContent>
                 </Tooltip>
               )}

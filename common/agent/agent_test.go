@@ -21,19 +21,63 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
 )
 
 // TestLargeDataSend 测试发送大字节数据
 func TestLargeDataSend(t *testing.T) {
-	// 创建Agent实例（不连接到真实服务器）
+	// 真实本地 WebSocket 服务确认收到注册及完整结果，接收完成即为同步屏障。
+	received := make(chan ResultUpdate, 1)
+	serverErrors := make(chan error, 1)
+	serverDone := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(serverDone)
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			serverErrors <- err
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		var registration struct {
+			Type    string    `json:"type"`
+			Content AgentInfo `json:"content"`
+		}
+		if err = conn.ReadJSON(&registration); err != nil {
+			serverErrors <- err
+			return
+		}
+		if registration.Type != AgentMsgTypeRegister || registration.Content.ID != "test-large-data" {
+			serverErrors <- fmt.Errorf("unexpected agent registration")
+			return
+		}
+		var message struct {
+			Type    string       `json:"type"`
+			Content ResultUpdate `json:"content"`
+		}
+		if err = conn.ReadJSON(&message); err != nil {
+			serverErrors <- err
+			return
+		}
+		if message.Type != AgentMsgTypeResultUpdate {
+			serverErrors <- fmt.Errorf("unexpected result envelope")
+			return
+		}
+		received <- message.Content
+	}))
+	defer server.Close()
+
 	agent := NewAgent(AgentConfig{
-		ServerURL: "ws://xx/api/v1/agents/ws", // 使用测试URL
+		ServerURL: "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/agents/ws",
 		Info: AgentInfo{
 			ID:       "test-large-data",
 			HostName: "test-host",
@@ -42,11 +86,19 @@ func TestLargeDataSend(t *testing.T) {
 			Metadata: "",
 		},
 	})
+	defer agent.Stop()
 	err := agent.connect()
-	assert.NoError(t, err)
-	// 启动各种协程
-	go agent.handleSend()
-	go agent.handleReceive()
+	require.NoError(t, err)
+	senderDone := make(chan struct{})
+	go func() { defer close(senderDone); agent.handleSend() }()
+	defer func() {
+		agent.cancel()
+		select {
+		case <-senderDone:
+		case <-time.After(10 * time.Second):
+			t.Error("send loop did not stop")
+		}
+	}()
 
 	// 创建大数据内容 - 生成约1MB的数据
 	largeContent := generateLargeContent(1024 * 1024) // 1MB
@@ -67,7 +119,9 @@ func TestLargeDataSend(t *testing.T) {
 
 	// 测试序列化大数据
 	jsonData, err := json.Marshal(largeResult)
-	assert.NoError(t, err, "大数据JSON序列化应该成功")
+	require.NoError(t, err, "大数据JSON序列化应该成功")
+	require.Equal(t, 1024*1024, len(largeContent))
+	require.True(t, utf8.ValidString(largeContent))
 
 	dataSize := len(jsonData)
 	t.Logf("生成的JSON数据大小: %d bytes (%.2f MB)", dataSize, float64(dataSize)/(1024*1024))
@@ -77,12 +131,26 @@ func TestLargeDataSend(t *testing.T) {
 
 	// 发送大数据
 	err = agent.SendTaskResult(sessionId, largeResult)
-	assert.NoError(t, err, "发送大数据任务结果应该成功")
-
-	// 等待一小段时间确保消息被处理
-	time.Sleep(5 * time.Second)
-
-	t.Log("大字节数据发送测试完成")
+	require.NoError(t, err, "发送大数据任务结果应该成功")
+	select {
+	case result := <-received:
+		require.Equal(t, sessionId, result.SessionId)
+		require.Equal(t, "resultUpdate", result.Event.Type)
+		// JSON 解码将数值统一为 float64，再序列化比较完整结构。
+		actual, err := json.Marshal(result.Event.Result)
+		require.NoError(t, err)
+		require.JSONEq(t, string(jsonData), string(actual))
+		require.Equal(t, largeContent, result.Event.Result["content"])
+	case err := <-serverErrors:
+		t.Fatalf("local WebSocket receive failed: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("local WebSocket did not receive the result")
+	}
+	select {
+	case <-serverDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("local WebSocket handler did not stop")
+	}
 }
 
 // generateLargeContent 生成指定大小的大内容
@@ -99,7 +167,13 @@ func generateLargeContent(size int) string {
 		if builder.Len()+len(chunk) > size {
 			// 添加剩余字符直到达到目标大小
 			remaining := size - builder.Len()
-			builder.WriteString(chunk[:remaining])
+			// 不截断中文 UTF-8 字符；不足一个字符的尾部用 ASCII 补足字节数。
+			prefix := chunk[:remaining]
+			for !utf8.ValidString(prefix) {
+				prefix = prefix[:len(prefix)-1]
+			}
+			builder.WriteString(prefix)
+			builder.WriteString(strings.Repeat("x", remaining-len(prefix)))
 			break
 		}
 		builder.WriteString(chunk)

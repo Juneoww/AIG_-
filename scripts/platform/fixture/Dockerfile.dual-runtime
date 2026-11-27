@@ -1,0 +1,9 @@
+# 功能：构建无扫描功能的双服务事务测试服务。
+# 输入：现有 Python 测试基础镜像及夹具代码；输出：只供嵌套引擎使用的 seed 镜像。
+FROM python:3.11-slim
+COPY web_ui_service.py /app/web_ui_service.py
+COPY --chmod=755 curl_fixture.py /usr/local/bin/curl
+RUN sed -i 's/\r$//' /usr/local/bin/curl && mkdir -p /app/api-checker-venv/bin && ln -s /usr/local/bin/python /app/api-checker-venv/bin/python
+ENV PYTHONDONTWRITEBYTECODE=1
+WORKDIR /app
+ENTRYPOINT ["python3", "/app/web_ui_service.py"]

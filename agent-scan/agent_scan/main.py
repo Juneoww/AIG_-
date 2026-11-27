@@ -215,7 +215,7 @@ async def main() -> None:
     lang_prompt = _prompts.get(args.language, "")
     prompt = f"{user_prompt}\n\n{lang_prompt}" if user_prompt else lang_prompt
     if prompt:
-        logger.info(f"Custom prompt: {prompt}")
+        logger.info("Custom prompt configured")
 
     if not args.aig_mode:
         print(_BANNER)

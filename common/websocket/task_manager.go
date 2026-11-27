@@ -522,6 +522,9 @@ func convertToStruct(data interface{}, target interface{}) (interface{}, error) 
 func generateSecureFileName(originalName string) string {
 	// 获取文件扩展名
 	ext := filepath.Ext(originalName)
+	if strings.HasSuffix(strings.ToLower(originalName), ".tar.gz") {
+		ext = originalName[len(originalName)-len(".tar.gz"):]
+	}
 
 	// 获取不带扩展名的原始文件名
 	baseName := strings.TrimSuffix(originalName, ext)

@@ -22,6 +22,7 @@ package preload
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ import (
 	"github.com/Tencent/AI-Infra-Guard/internal/gologger"
 	"github.com/Tencent/AI-Infra-Guard/pkg/httpx"
 	"github.com/remeh/sizedwaitgroup"
+	"golang.org/x/net/http/httpguts"
 )
 
 // FingerPrintFunc 指纹识别接口
@@ -204,10 +206,53 @@ func (r *Runner) GetFps() []parser.FingerPrint {
 	return r.fps
 }
 
+// versionRequestHeaders 仅为版本探测补充规则声明的默认请求头，用户显式设置优先。
+func versionRequestHeaders(metadata map[string]string, hp *httpx.HTTPX) map[string]string {
+	declaration, ok := metadata["version_requires_custom_header"]
+	if !ok {
+		return nil
+	}
+	name, value, found := strings.Cut(declaration, ":")
+	name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+	if !found || !httpguts.ValidHeaderFieldName(name) || !httpguts.ValidHeaderFieldValue(value) {
+		return nil
+	}
+	for key := range hp.CustomHeaders {
+		if strings.EqualFold(key, name) {
+			return nil
+		}
+	}
+	return map[string]string{name: value}
+}
+
+// versionFromJSONPath 只读取声明路径中的字符串；缺失或非字符串不回退到其他字段。
+func versionFromJSONPath(body []byte, path string) string {
+	var value interface{}
+	if json.Unmarshal(body, &value) != nil {
+		return ""
+	}
+	for _, part := range strings.Split(path, ".") {
+		object, ok := value.(map[string]interface{})
+		if !ok || part == "" {
+			return ""
+		}
+		value, ok = object[part]
+		if !ok {
+			return ""
+		}
+	}
+	version, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(version)
+}
+
 // EvalFpVersion 获取指定指纹的版本信息
 // 通过正则表达式从响应中提取版本号
 func EvalFpVersion(uri string, hp *httpx.HTTPX, fp parser.FingerPrint) (string, error) {
 	fuzzyRanges := make([]versionRange, 0)
+	headers := versionRequestHeaders(fp.Info.Metadata, hp)
 
 	for _, req := range fp.Version {
 		var (
@@ -217,9 +262,9 @@ func EvalFpVersion(uri string, hp *httpx.HTTPX, fp parser.FingerPrint) (string, 
 
 		switch strings.ToUpper(req.Method) {
 		case "POST":
-			resp, err = hp.POST(uri+req.Path, req.Data, nil)
+			resp, err = hp.POST(uri+req.Path, req.Data, headers)
 		default:
-			resp, err = hp.Get(uri+req.Path, nil)
+			resp, err = hp.Get(uri+req.Path, headers)
 		}
 		if err != nil {
 			gologger.WithError(err).Errorln("请求失败")
@@ -255,6 +300,13 @@ func EvalFpVersion(uri string, hp *httpx.HTTPX, fp parser.FingerPrint) (string, 
 
 		if strings.TrimSpace(req.VersionRange) == "" {
 			version := ""
+			if path, declared := fp.Info.Metadata["version_json_path"]; declared {
+				version = versionFromJSONPath(resp.Data, path)
+				if version != "" {
+					return version, nil
+				}
+				continue
+			}
 			if req.Extractor.Regex != "" {
 				compileRegex, err := regexp.Compile("(?i)" + req.Extractor.Regex)
 				if err != nil {

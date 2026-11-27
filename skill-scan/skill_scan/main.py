@@ -96,7 +96,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "-m",
         "--model",
-        default=config.DEFAULT_MODEL,
+        default=None,
         help=f"LLM model name (default: {config.DEFAULT_MODEL})",
     )
 
@@ -110,7 +110,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "-u",
         "--base_url",
-        default=config.DEFAULT_BASE_URL,
+        default=None,
         help=f"API base URL (default: {config.DEFAULT_BASE_URL})",
     )
 
@@ -184,8 +184,8 @@ async def main() -> None:
     user_prompt = args.prompt.strip()
     lang_prompt = _prompts.get(args.language, "")
     prompt = f"{user_prompt}\n\n{lang_prompt}" if user_prompt else lang_prompt
-    if prompt:
-        logger.info(f"Custom prompt: {prompt}")
+    if user_prompt:
+        logger.info("Custom prompt provided")
 
     agent = Agent(
         llm=llm,

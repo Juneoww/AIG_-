@@ -176,6 +176,16 @@ func (s *TaskStore) GetSession(id string) (*Session, error) {
 	return &session, nil
 }
 
+// GetSessionStatusSummary 获取状态接口需要的字段，不预加载用户和事件历史。
+func (s *TaskStore) GetSessionStatusSummary(id string) (*Session, error) {
+	var session Session
+	err := s.db.Select("id", "status", "title", "created_at", "updated_at").First(&session, "id = ?", id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &session, nil
+}
+
 // SetShare 设置会话共享
 func (s *TaskStore) SetShare(sessionID string, share bool) error {
 	return s.db.Model(&Session{}).Where("id = ?", sessionID).Update("share", share).Error
@@ -331,6 +341,17 @@ func (s *TaskStore) GetSessionEventsByType(sessionID string, eventType string) (
 		return nil, err
 	}
 	return messages, nil
+}
+
+// GetLatestSessionEventByType 按事件时间取最新结果；时间相同时以 SQLite 插入顺序判定。
+func (s *TaskStore) GetLatestSessionEventByType(sessionID string, eventType string) (*TaskMessage, error) {
+	var message TaskMessage
+	err := s.db.Where("session_id = ? AND type = ?", sessionID, eventType).
+		Order("timestamp DESC").Order("rowid DESC").Take(&message).Error
+	if err != nil {
+		return nil, err
+	}
+	return &message, nil
 }
 
 // SearchUserSessionsSimple 使用单个查询参数搜索用户的会话，支持在title、content、task_type字段中搜索

@@ -1,0 +1,5 @@
+# 功能：构建双服务事务测试的独立嵌套 Docker 环境。
+# 输入：固定 Docker dind 基础镜像；输出：仅用于隔离验收的测试镜像。
+FROM docker:28.5.1-dind
+RUN apk add --no-cache python3 bash coreutils
+ENTRYPOINT ["dockerd", "--host=unix:///var/run/docker.sock", "--storage-driver=vfs", "--iptables=true"]

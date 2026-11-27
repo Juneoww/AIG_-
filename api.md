@@ -150,6 +150,9 @@ Used to perform security scanning on AI Agents (such as Dify, Coze, or custom HT
 | eval_model.base_url | string | No | Base URL |
 | language | string | No | Language code, e.g., "zh" or "en" |
 | prompt | string | No | Additional scan instructions |
+| attachments | string | No | One previously uploaded source archive (`.zip`, `.whl`, `.tar.gz`, or `.tgz`) for repository-assisted Agent scanning. |
+
+The archive is limited to 128 MiB downloaded, 512 MiB extracted, 64 MiB per file and 10,000 entries. Links, special files and paths outside the extraction directory are rejected. An Agent configuration remains required; omitting the attachment preserves the existing dynamic scan.
 
 > \* `agent_id` and `agent_config` are mutually exclusive; at least one must be provided.
 

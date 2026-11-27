@@ -669,6 +669,7 @@
       "deleteAttachment": "Delete Attachment",
       "callService": "Call Service",
       "addAttachment": "Add Attachment",
+      "addAgentSource": "Optional: upload an Agent source archive (ZIP, TAR.GZ, TGZ or WHL, up to 128 MiB)",
       "selectScoringModel": "Select Scoring Model",
       "manageModel": "Manage Model",
       "manageAgent": "Manage Agent",
