@@ -18,7 +18,7 @@ SPEC.loader.exec_module(FIXTURE)
 
 
 class TransportTests(unittest.TestCase):
-    def exercise_transport(self, fail_load=False):
+    def exercise_transport(self, fail_load=False, fail_cleanup=False, fail_copy=False):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             rules = root / "rules.tar.gz"
@@ -38,10 +38,15 @@ class TransportTests(unittest.TestCase):
                 elif args[1] == "run":
                     self.assertIn("archive", saved, "归档应在容器启动前准备")
                     saved["name"] = args[args.index("--name") + 1]
+                    self.assertIn('--entrypoint', args, '必须显式启用隔离 overlay2 daemon')
+                    self.assertEqual(args[args.index('--entrypoint') + 1], 'dockerd')
+                    self.assertEqual(args[-4:], ['aig-dual-harness:task-v112',
+                                                 '--host=unix:///var/run/docker.sock',
+                                                 '--storage-driver=overlay2', '--iptables=true'])
                     mounts = [args[i + 1] for i, value in enumerate(args) if value == "--mount"]
                     self.assertIn(f'type=bind,src={saved["archive"].parent},dst=/images,readonly', mounts)
                 elif args[1] == "inspect":
-                    return json.dumps([{"HostConfig": {"NetworkMode": "none"}, "Mounts": [
+                    return json.dumps([{"Id": "a" * 64, "HostConfig": {"NetworkMode": "none"}, "Mounts": [
                         {"Type": "bind", "Destination": "/images", "RW": False},
                         {"Type": "volume", "Destination": "/var/lib/docker", "RW": True},
                     ]}])
@@ -56,21 +61,34 @@ class TransportTests(unittest.TestCase):
                 args = list(map(str, args))
                 events.append(args)
                 if args[1] == "inspect":
-                    return type("Result", (), {"returncode": 0, "stdout": saved["name"].encode()})()
+                    info = {'Id': 'a' * 64, 'Name': '/' + saved['name'],
+                            'Config': {'Labels': {'aig.fixture.owner': 'other' if fail_cleanup else saved['name']}}}
+                    return type("Result", (), {"returncode": 0, "stdout": json.dumps([info]).encode()})()
                 if args[1] == "rm":
                     self.assertTrue(saved["archive"].exists(), "先删除容器，再清理挂载目录")
+                if args[1] == 'cp' and fail_copy:
+                    return type('Result', (), {'returncode': 1, 'stdout': b'copy failed'})()
                 return type("Result", (), {"returncode": 0, "stdout": b""})()
 
             argv = ["fixture", "--rules", str(rules), "--baseline-only", "--evidence", str(root / "evidence")]
             with patch.object(sys, "argv", argv), patch.object(FIXTURE, "run", side_effect=run), \
                  patch.object(FIXTURE.subprocess, "run", side_effect=subprocess_run):
                 if fail_load:
-                    with self.assertRaisesRegex(RuntimeError, "注入导入失败"):
+                    with self.assertRaisesRegex(RuntimeError, "注入导入失败") as raised:
+                        FIXTURE.main()
+                    if fail_cleanup:
+                        self.assertIn('清理失败', ''.join(raised.exception.__notes__))
+                elif fail_cleanup:
+                    with self.assertRaisesRegex(RuntimeError, '隔离容器清理失败'):
+                        FIXTURE.main()
+                elif fail_copy:
+                    with self.assertRaisesRegex(RuntimeError, '证据复制失败'):
                         FIXTURE.main()
                 else:
                     FIXTURE.main()
-            self.assertFalse(saved["archive"].exists())
-            self.assertTrue(any(args[1:4] == ["rm", "-f", "-v"] for args in events))
+            self.assertEqual(saved["archive"].exists(), fail_cleanup,
+                             '容器身份无法确认时保留仍可能被挂载的归档')
+            self.assertEqual(any(args[1:4] == ["rm", "-f", "-v"] for args in events), not fail_cleanup)
             self.assertFalse(any(args[1] == "cp" and ":/images.tar" in args[-1] for args in events))
 
     def test_read_only_mount_and_cleanup_on_success(self):
@@ -78,6 +96,15 @@ class TransportTests(unittest.TestCase):
 
     def test_read_only_mount_and_cleanup_on_load_failure(self):
         self.exercise_transport(fail_load=True)
+
+    def test_cleanup_failure_is_nonzero_and_keeps_archive(self):
+        self.exercise_transport(fail_cleanup=True)
+
+    def test_cleanup_failure_does_not_hide_original_failure(self):
+        self.exercise_transport(fail_load=True, fail_cleanup=True)
+
+    def test_evidence_copy_failure_is_nonzero_but_container_is_cleaned(self):
+        self.exercise_transport(fail_copy=True)
 
 
 if __name__ == "__main__":
