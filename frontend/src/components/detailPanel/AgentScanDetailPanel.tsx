@@ -19,7 +19,6 @@ import {
   FileText,
   ChevronDown,
   ChevronUp,
-  Download,
   Share2,
   Maximize,
   Minimize,
@@ -43,6 +42,8 @@ import {
   Radar
 } from 'recharts';
 import { useReportPrint } from './useReportPrint';
+import ReportExportMenu from './ReportExportMenu';
+import { exportAgentReport } from './reportExport';
 import BaseDetailPanel from './BaseDetailPanel';
 
 interface AgentScanDetailPanelProps {
@@ -268,16 +269,12 @@ const AgentScanDetailPanel: React.FC<AgentScanDetailPanelProps> = ({
                </div>
                <div className="flex items-center gap-2">
                  <TooltipProvider>
-                   <Tooltip>
-                     <TooltipTrigger asChild>
-                       <Button variant="ghost" size="icon" onClick={handleDownloadPdf}>
-                         <Download className="w-4 h-4" />
-                       </Button>
-                     </TooltipTrigger>
-                     <TooltipContent>
-                       <p>{t('common.fullscreen') === "Fullscreen" ? "Export PDF" : "导出PDF"}</p>
-                     </TooltipContent>
-                   </Tooltip>
+                   <ReportExportMenu
+                     onExportFullPdf={handleDownloadPdf}
+                     onExportCsv={result ? () => exportAgentReport(result, 'csv', `A.I.G ${t('agentScan.title')}`) : undefined}
+                     onExportHtml={result ? () => exportAgentReport(result, 'html', `A.I.G ${t('agentScan.title')}`) : undefined}
+                     onExportJson={result ? () => exportAgentReport(result, 'json', `A.I.G ${t('agentScan.title')}`) : undefined}
+                   />
 
                    <Tooltip>
                      <TooltipTrigger asChild>

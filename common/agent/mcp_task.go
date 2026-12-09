@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -59,11 +58,10 @@ func (m *McpTask) Execute(ctx context.Context, request TaskRequest, callbacks Ta
 	}
 	params.Content = request.Content
 	files := request.Attachments
-	transport := "code" // code or url
-	if len(files) > 0 || strings.Contains(request.Content, "github.com") {
+	extractedTarget := extractSourceTarget(request.Content)
+	transport := "url" // code or url
+	if len(files) > 0 || isGitRepositoryTarget(extractedTarget) {
 		transport = "code"
-	} else {
-		transport = "url"
 	}
 	language := request.Language
 	if language == "" {
@@ -117,7 +115,7 @@ func (m *McpTask) Execute(ctx context.Context, request TaskRequest, callbacks Ta
 			}
 		} else {
 			extractPath, _ := filepath.Abs(filepath.Join(tempDir, fmt.Sprintf("tmp-%d", time.Now().UnixMicro())))
-			err := utils.GitCloneContext(ctx, params.Content, extractPath, 10*time.Minute)
+			err := utils.GitCloneContext(ctx, extractedTarget, extractPath, 10*time.Minute)
 			if err != nil {
 				return fmt.Errorf("clone failed: %v", err)
 			}
@@ -129,13 +127,10 @@ func (m *McpTask) Execute(ctx context.Context, request TaskRequest, callbacks Ta
 			return fmt.Errorf("folder does not exist or is not a directory: %s", folder)
 		}
 	} else if transport == "url" {
-		// Extract pure URL from user input (user may type "帮我扫描 https://..." with a prefix)
-		urlRe := regexp.MustCompile(`https?://[^\s]+`)
-		if match := urlRe.FindString(params.Content); match != "" {
-			serverUrl = match
-		} else {
-			serverUrl = params.Content
+		if extractedTarget == "" {
+			return errors.New("mcp scan requires an uploaded archive (.zip, .tar.gz, .tgz, .whl), a Git repository URL, or an MCP server URL")
 		}
+		serverUrl = extractedTarget
 	}
 
 	var argv []string = make([]string, 0)

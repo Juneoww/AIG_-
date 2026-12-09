@@ -60,13 +60,9 @@ func (s *SkillTask) Execute(ctx context.Context, request TaskRequest, callbacks 
 	params.Content = request.Content
 	files := request.Attachments
 
-	// skill-scan only supports code mode: either uploaded files or a github.com URL
+	// skill-scan only supports code mode: either uploaded files or a Git repository URL
 	transport := "code"
-	if len(files) > 0 || strings.Contains(request.Content, "github.com") {
-		transport = "code"
-	} else {
-		transport = "code"
-	}
+	extractedTarget := extractSourceTarget(params.Content)
 
 	language := request.Language
 	if language == "" {
@@ -115,8 +111,11 @@ func (s *SkillTask) Execute(ctx context.Context, request TaskRequest, callbacks 
 				folder = extractPath
 			}
 		} else {
+			if extractedTarget == "" {
+				return errors.New("skill scan requires an uploaded archive (.zip, .tar.gz, .tgz, .whl) or a Git repository URL")
+			}
 			extractPath, _ := filepath.Abs(filepath.Join(tempDir, fmt.Sprintf("tmp-%d", time.Now().UnixMicro())))
-			err := utils.GitCloneContext(ctx, params.Content, extractPath, 10*time.Minute)
+			err := utils.GitCloneContext(ctx, extractedTarget, extractPath, 10*time.Minute)
 			if err != nil {
 				return fmt.Errorf("clone failed: %v", err)
 			}

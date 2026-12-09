@@ -82,6 +82,12 @@ export const useReportPrint = (contentRef: React.RefObject<HTMLDivElement | null
           box-shadow: none !important;
           text-shadow: none !important;
         }
+
+        /* Compact print mode: hide non-vulnerable targets and verbose raw details */
+        .aig-compact-print .aig-print-non-vuln,
+        .aig-compact-print .aig-print-verbose {
+          display: none !important;
+        }
       }
     `,
   });

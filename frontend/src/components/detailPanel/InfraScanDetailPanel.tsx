@@ -20,7 +20,6 @@ import {
   Maximize,
   Minimize,
   Share2,
-  Download,
   ZoomIn,
   SearchCode
 } from 'lucide-react';
@@ -33,6 +32,8 @@ import { Dialog, DialogContent } from '../ui/dialog';
 import { useApp } from '../../context/AppContext';
 import CodeHighlight from './CodeHighlight';
 import { useReportPrint } from './useReportPrint';
+import ReportExportMenu from './ReportExportMenu';
+import { exportInfraReport, ReportExportFormat } from './reportExport';
 
 interface InfraScanDetailPanelProps {
   step: ExecutionStep | null;
@@ -81,6 +82,27 @@ const InfraScanDetailPanel: React.FC<InfraScanDetailPanelProps> = ({
     panelRef,
     `A.I.G ${t('task.taskType.aiInfraScan')}`
   );
+
+  const handleDownloadFullPdf = () => {
+    panelRef.current?.classList.remove('aig-compact-print');
+    handleDownloadPdf();
+  };
+
+  const handleDownloadCompactPdf = () => {
+    const el = panelRef.current;
+    if (el) {
+      el.classList.add('aig-compact-print');
+      const cleanup = () => el.classList.remove('aig-compact-print');
+      window.addEventListener('afterprint', cleanup, { once: true });
+      setTimeout(cleanup, 10000);
+    }
+    handleDownloadPdf();
+  };
+
+  const handleExportFormat = (format: ReportExportFormat) => {
+    if (!infraScanResult) return;
+    exportInfraReport(infraScanResult, format, `A.I.G ${t('task.taskType.aiInfraScan')}`);
+  };
 
   // Handle scroll events and detect whether the user scrolled manually
   const handleScroll = () => {
@@ -266,7 +288,7 @@ const InfraScanDetailPanel: React.FC<InfraScanDetailPanelProps> = ({
         </div>
       </CardHeader>
       <CardContent className="pt-0 space-y-3">
-        <div>
+        <div className="aig-print-verbose">
           <div className="text-sm font-medium text-gray-700 my-2 flex items-center">
             <FileText className="w-4 h-4 mr-1 text-gray-500" />
             {t('infraScan.vulnerability.details')}
@@ -330,7 +352,10 @@ const InfraScanDetailPanel: React.FC<InfraScanDetailPanelProps> = ({
   );
 
   const renderTarget = (target: InfraScanTarget, index: number) => (
-    <Card key={index} className="mb-4 shadow-lg border border-gray-100">
+    <Card
+      key={index}
+      className={`mb-4 shadow-lg border border-gray-100 ${(!target.vulnerabilities || target.vulnerabilities.length === 0) ? 'aig-print-non-vuln' : ''}`}
+    >
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
           <CardTitle className="text-sm flex items-center">
@@ -380,7 +405,7 @@ const InfraScanDetailPanel: React.FC<InfraScanDetailPanelProps> = ({
               </div>
             )}
             {target.screenshot && (
-              <div className="overflow-hidden flex justify-start relative">
+              <div className="overflow-hidden flex justify-start relative aig-print-verbose">
                 <img
                   src={target.screenshot}
                   alt={t('infraScan.target.screenshot')}
@@ -427,19 +452,13 @@ const InfraScanDetailPanel: React.FC<InfraScanDetailPanelProps> = ({
                 <span className="text-sm font-medium text-gray-500">A.I.G {t('infraScan.scanResult')}</span>
               </div>
               <div className="flex items-center space-x-2">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      onClick={handleDownloadPdf}
-                      className="p-1.5 rounded-md hover:bg-gray-100 transition-colors cursor-pointer"
-                    >
-                      <Download className="w-4 h-4 text-gray-500" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    <p>{t('redteam.downloadDetailedReport')}</p>
-                  </TooltipContent>
-                </Tooltip>
+                <ReportExportMenu
+                  onExportCompactPdf={handleDownloadCompactPdf}
+                  onExportFullPdf={handleDownloadFullPdf}
+                  onExportCsv={() => handleExportFormat('csv')}
+                  onExportHtml={() => handleExportFormat('html')}
+                  onExportJson={() => handleExportFormat('json')}
+                />
                 {currentSessionId && !hideFullscreenButton && (
                   <Tooltip>
                     <TooltipTrigger asChild>

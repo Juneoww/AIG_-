@@ -17,7 +17,6 @@ import {
   Maximize,
   Minimize,
   Share2,
-  Download,
   Zap
 } from 'lucide-react';
 import { Badge } from '../ui/badge';
@@ -29,6 +28,8 @@ import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '../ui/
 import { useApp } from '../../context/AppContext';
 import CodeHighlight from './CodeHighlight';
 import { useReportPrint } from './useReportPrint';
+import ReportExportMenu from './ReportExportMenu';
+import { exportMcpReport, ReportExportFormat } from './reportExport';
 
 interface McpStepDetailProps {
   step: ExecutionStep | null;
@@ -85,6 +86,12 @@ const McpStepDetail: React.FC<McpStepDetailProps> = ({
     panelRef,
     `A.I.G ${scanResultText}`
   );
+
+  const handleExportFormat = (format: ReportExportFormat) => {
+    if (!mcpResult) return;
+    const prefix = isSkillScan ? 'aig-skill-scan' : 'aig-mcp-scan';
+    exportMcpReport(mcpResult, format, `A.I.G ${scanResultText}`, prefix);
+  };
 
   // Handle scroll events and detect whether the user scrolled manually
   const handleScroll = () => {
@@ -293,19 +300,12 @@ const McpStepDetail: React.FC<McpStepDetailProps> = ({
                 </span>
               </div>
               <div className="flex items-center space-x-2">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      onClick={handleDownloadPdf}
-                      className="p-1.5 rounded-md hover:bg-gray-100 transition-colors cursor-pointer"
-                    >
-                      <Download className="w-4 h-4 text-gray-500" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    <p>{t('redteam.downloadDetailedReport')}</p>
-                  </TooltipContent>
-                </Tooltip>
+                <ReportExportMenu
+                  onExportFullPdf={handleDownloadPdf}
+                  onExportCsv={mcpResult ? () => handleExportFormat('csv') : undefined}
+                  onExportHtml={mcpResult ? () => handleExportFormat('html') : undefined}
+                  onExportJson={mcpResult ? () => handleExportFormat('json') : undefined}
+                />
                 {sessionId && !hideFullscreenButton && (
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -560,19 +560,12 @@ const McpStepDetail: React.FC<McpStepDetailProps> = ({
               {getStatusBadge(step.status)}
             </div>
             <div className="flex items-center space-x-2">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    onClick={handleDownloadPdf}
-                    className="p-1.5 rounded-md hover:bg-gray-100 transition-colors cursor-pointer"
-                  >
-                    <Download className="w-4 h-4 text-gray-500" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p>{t('redteam.downloadDetailedReport')}</p>
-                </TooltipContent>
-              </Tooltip>
+              <ReportExportMenu
+                onExportFullPdf={handleDownloadPdf}
+                onExportCsv={mcpResult ? () => handleExportFormat('csv') : undefined}
+                onExportHtml={mcpResult ? () => handleExportFormat('html') : undefined}
+                onExportJson={mcpResult ? () => handleExportFormat('json') : undefined}
+              />
               {sessionId && !hideFullscreenButton && (
                 <Tooltip>
                   <TooltipTrigger asChild>
