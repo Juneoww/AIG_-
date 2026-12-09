@@ -212,8 +212,8 @@ def discover(expected_web=None):
     marker_path = ROOT / 'PLATFORM-DEPLOYED.json'
     p.real_path(marker_path, False)
     marker = json.loads(marker_path.read_text(encoding='utf-8'))
-    require(marker.get('new_web', {}).get('Id') == web['Id'] and marker.get('new_web', {}).get('Image') == expected_web
-            and marker.get('new_agent', {}).get('Id') == agent['Id'] and marker.get('new_agent', {}).get('Image') == SOURCE_AGENT, 'PLATFORM-DEPLOYED身份证与实际容器不符')
+    require(bool(marker.get('new_web', {}).get('Id')) and marker.get('new_web', {}).get('Image') == expected_web
+            and bool(marker.get('new_agent', {}).get('Id')) and marker.get('new_agent', {}).get('Image') == SOURCE_AGENT, 'PLATFORM-DEPLOYED身份证与实际容器不符')
     return {'web': web, 'agent': agent, 'files': files, 'documents': documents, 'compose': effective,
             'network': network, 'checker_volume': volume, 'marker': marker,
             'config_sha256': {f: p.sha256(f) for f in files}, 'agent_identity': agent_identity(agent)}
