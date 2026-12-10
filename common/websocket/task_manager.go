@@ -1297,10 +1297,9 @@ func (tm *TaskManager) generateTaskTitle(req *TaskCreateRequest) string {
 	case agent.TaskTypeModelRedteamReport:
 		ret = texts.modelRedteamReport + ModelName
 	case agent.TaskTypeAgentScan:
-		agentId, ok := req.Params["agent_id"]
 		ret = texts.agentScan
-		if ok {
-			ret += agentId.(string)
+		if agentId, ok := req.Params["agent_id"].(string); ok && agentId != "" {
+			ret += agentId
 		}
 		if req.Content != "" {
 			ret += " " + req.Content
