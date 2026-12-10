@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"time"
 
 	"github.com/Tencent/AI-Infra-Guard/common/utils"
 	"github.com/Tencent/AI-Infra-Guard/internal/gologger"
@@ -62,8 +63,9 @@ type CmdContent struct {
 }
 
 type CmdConfig struct {
-	StatusId string
-	Status   string
+	StatusId     string
+	Status       string
+	lastToolEmit map[string]time.Time
 }
 
 type PromptContent struct {
@@ -143,6 +145,16 @@ func ParseStdoutLine(server, rootDir string, tasks []SubTask, line string, callb
 		if err := json.Unmarshal(cmd.Content, &content); err != nil {
 			gologger.WithError(err).Errorln("Failed to AgentMsgTypeToolUsed unmarshal command", cmd.Content)
 			return
+		}
+		if content.Status == AgentStatusRunning {
+			if config.lastToolEmit == nil {
+				config.lastToolEmit = make(map[string]time.Time)
+			}
+			now := time.Now()
+			if last, ok := config.lastToolEmit[content.ToolId]; ok && now.Sub(last) < 150*time.Millisecond {
+				return
+			}
+			config.lastToolEmit[content.ToolId] = now
 		}
 		tool := CreateTool(content.ToolId, content.ToolId, statusString(content.Status), content.Brief, content.Brief, "", content.Params)
 		callbacks.ToolUsedCallback(content.StepId, config.StatusId, content.Brief, []Tool{tool})

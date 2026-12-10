@@ -190,12 +190,16 @@ func (am *AgentManager) HandleAgentWebSocket() gin.HandlerFunc {
 	}
 }
 
+var (
+	agentEventQueueCapacity         = 4096
+	agentEventQueueBytesLimit int64 = 64 * 1024 * 1024
+	agentEventEnqueueTimeout        = 5 * time.Second
+)
+
 // handleConnection 持续读取控制帧，业务消息交给单消费者顺序处理。
 func (ac *AgentConnection) handleConnection(am *AgentManager) {
-	const queueCapacity = 256
-	const queueBytesLimit = 16 * 1024 * 1024
 	type pendingMessage struct{ data []byte }
-	queue := make(chan pendingMessage, queueCapacity)
+	queue := make(chan pendingMessage, agentEventQueueCapacity)
 	var pendingBytes int64
 	var pendingMu sync.Mutex
 	consumerDone := make(chan struct{})
@@ -236,16 +240,26 @@ func (ac *AgentConnection) handleConnection(am *AgentManager) {
 			return
 		}
 		pendingMu.Lock()
-		fits := pendingBytes+int64(len(message)) <= queueBytesLimit
+		fits := pendingBytes+int64(len(message)) <= agentEventQueueBytesLimit
 		if fits {
 			pendingBytes += int64(len(message))
 		}
 		pendingMu.Unlock()
 		if fits {
-			select {
-			case queue <- pendingMessage{message}:
-				continue
-			default:
+			if agentEventEnqueueTimeout <= 0 {
+				select {
+				case queue <- pendingMessage{message}:
+					continue
+				default:
+				}
+			} else {
+				timer := time.NewTimer(agentEventEnqueueTimeout)
+				select {
+				case queue <- pendingMessage{message}:
+					timer.Stop()
+					continue
+				case <-timer.C:
+				}
 			}
 		}
 		// 队列溢出意味着未接收的消息无法保证完整性；显式失败，禁止静默丢弃后继续成功。

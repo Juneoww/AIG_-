@@ -270,6 +270,13 @@ func TestTerminatedTaskRetainsOwnedCancellationReport(t *testing.T) {
 }
 
 func TestAcceptedEventsAreOrderedAndOverflowFailsExplicitly(t *testing.T) {
+	origCap, origTimeout := agentEventQueueCapacity, agentEventEnqueueTimeout
+	agentEventQueueCapacity = 256
+	agentEventEnqueueTimeout = 0
+	defer func() {
+		agentEventQueueCapacity = origCap
+		agentEventEnqueueTimeout = origTimeout
+	}()
 	store, db := lifecycleStore(t)
 	am := NewAgentManager()
 	tm := NewTaskManager(am, store, nil, nil, nil)
