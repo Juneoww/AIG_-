@@ -64,7 +64,7 @@ _METADATA_PREFIXES = (".__", "._")
 DEFAULT_MAX_FILE_SIZE = 512 * 1024  # 512 KB
 DEFAULT_MAX_CHUNK_CHARS = 800
 DEFAULT_MIN_PACK_CHARS = 80
-DEFAULT_MAX_CHUNKS = 128
+DEFAULT_MAX_CHUNKS: int | None = None
 
 _ATX_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}(?:\s+\S|\s*$)")
 _SETEXT_UNDERLINE_RE = re.compile(r"^\s{0,3}(=+|-+)\s*$")
@@ -696,19 +696,19 @@ def _iter_semantic_files(repo_dir: str, diagnostics: dict | None = None) -> list
 def collect_semantic_chunks(
     repo_dir: str,
     *,
-    max_chunks: int = DEFAULT_MAX_CHUNKS,
+    max_chunks: int | None = DEFAULT_MAX_CHUNKS,
     max_file_size: int = DEFAULT_MAX_FILE_SIZE,
     max_chunk_chars: int = DEFAULT_MAX_CHUNK_CHARS,
     min_pack_chars: int = DEFAULT_MIN_PACK_CHARS,
     diagnostics: dict | None = None,
 ) -> list[SemanticChunk]:
     """Discover pure semantic files in *repo_dir* and slice them into chunks."""
-    if not repo_dir or not os.path.isdir(repo_dir) or max_chunks <= 0:
+    if not repo_dir or not os.path.isdir(repo_dir) or (max_chunks is not None and max_chunks <= 0):
         return []
 
     collected: list[SemanticChunk] = []
     for rel_path in _iter_semantic_files(repo_dir, diagnostics):
-        if len(collected) >= max_chunks:
+        if max_chunks is not None and len(collected) >= max_chunks:
             break
         abs_path = os.path.join(repo_dir, rel_path)
         try:
@@ -743,14 +743,15 @@ def collect_semantic_chunks(
                 )
             )
 
-        remaining = max_chunks - len(collected)
-        if len(file_chunks) > remaining:
-            collected.extend(file_chunks[:remaining])
-            logger.info(
-                f"Semantic chunk budget reached ({max_chunks}); "
-                f"truncated remaining slices starting at {rel_path}"
-            )
-            break
+        if max_chunks is not None:
+            remaining = max_chunks - len(collected)
+            if len(file_chunks) > remaining:
+                collected.extend(file_chunks[:remaining])
+                logger.info(
+                    f"Semantic chunk budget reached ({max_chunks}); "
+                    f"truncated remaining slices starting at {rel_path}"
+                )
+                break
         collected.extend(file_chunks)
 
     return collected

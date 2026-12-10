@@ -27,6 +27,7 @@ gradual induction / jailbreak framing.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from dataclasses import dataclass, field
 from html import escape
@@ -607,11 +608,12 @@ async def audit_semantic_files(
     max_concurrency: int | None = None,
 ) -> SemanticAuditReport:
     """Slice pure semantic files in *repo_dir* and audit each slice in isolation."""
-    budget = (
-        max_chunks
-        if max_chunks is not None
-        else get_env_int("SKILL_SCAN_MAX_SEMANTIC_CHUNKS", DEFAULT_MAX_CHUNKS)
-    )
+    if max_chunks is not None:
+        budget: int | None = max_chunks
+    elif os.getenv("SKILL_SCAN_MAX_SEMANTIC_CHUNKS", "").strip() != "":
+        budget = get_env_int("SKILL_SCAN_MAX_SEMANTIC_CHUNKS", 0)
+    else:
+        budget = DEFAULT_MAX_CHUNKS
     concurrency = max(
         1,
         max_concurrency
@@ -619,14 +621,23 @@ async def audit_semantic_files(
         else get_env_int("SKILL_SCAN_SEMANTIC_CONCURRENCY", _DEFAULT_CONCURRENCY),
     )
     diagnostics = {"skipped_files": 0}
-    chunks = collect_semantic_chunks(
-        repo_dir,
-        max_chunks=max(1, budget + 1),
-        max_chunk_chars=max_chunk_chars,
-        diagnostics=diagnostics,
-    )
-    truncated = budget <= 0 or len(chunks) > budget
-    chunks = chunks[:max(0, budget)]
+    if budget is None:
+        chunks = collect_semantic_chunks(
+            repo_dir,
+            max_chunks=None,
+            max_chunk_chars=max_chunk_chars,
+            diagnostics=diagnostics,
+        )
+        truncated = False
+    else:
+        chunks = collect_semantic_chunks(
+            repo_dir,
+            max_chunks=max(1, budget + 1),
+            max_chunk_chars=max_chunk_chars,
+            diagnostics=diagnostics,
+        )
+        truncated = budget <= 0 or len(chunks) > budget
+        chunks = chunks[:max(0, budget)]
     if not chunks:
         return SemanticAuditReport(truncated=truncated, skipped_files=diagnostics["skipped_files"])
 
